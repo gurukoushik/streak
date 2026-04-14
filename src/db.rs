@@ -49,26 +49,14 @@ pub struct Streak {
 }
 
 pub fn get_db_path() -> String {
-    match env::var("HOME") {
-        Ok(val) => {
-            let mut db_path = String::from(val);
-            db_path.push_str("/.streak/");
-            // create dir if not exists
-            fs::create_dir_all(db_path.clone()).unwrap();
-
-            db_path.push_str(STREAKS_DB_NAME);
-            db_path
-        }
-        Err(_e) => {
-            println!("Failed to get home directory!");
-            String::from("")
-        }
-    }
+    let home = env::var("HOME").expect("HOME environment variable not set!");
+    let db_dir = format!("{}/.streak/", home);
+    fs::create_dir_all(&db_dir).expect("Failed to create streak directory!");
+    format!("{}{}", db_dir, STREAKS_DB_NAME)
 }
 
 pub fn get_db_connection(db_path: &str) -> Connection {
-    let db_path = String::from(db_path);
-    Connection::open(db_path.clone()).expect(format!("DB at {db_path} failed to connect!").as_str())
+    Connection::open(db_path).unwrap_or_else(|_| panic!("DB at {db_path} failed to connect!"))
 }
 
 pub fn init_streaks_db(conn: &Connection) {
@@ -103,10 +91,10 @@ pub fn create_streaks_log_table_if_not_exists(conn: &Connection, table_name: &st
         .expect("Failed to create table");
 }
 
-pub fn create_streak(conn: &Connection, name: &String, frequency: &StreakFrequency) {
+pub fn create_streak(conn: &Connection, name: &str, frequency: &StreakFrequency) {
     conn.execute(
         "INSERT INTO streaks (name, frequency) VALUES (?1, ?2)",
-        &[&name, &frequency.to_string()],
+        rusqlite::params![name, frequency.to_string()],
     )
     .expect("Failed to add streak!");
 }
@@ -127,66 +115,59 @@ pub fn list_streak(conn: &Connection) -> Result<Vec<Streak>> {
     entries
 }
 
-pub fn log_streak(conn: &Connection, name: &String) -> Result<String, Error> {
-    let q = format!("SELECT id FROM streaks WHERE name = '{}'", name);
-    let mut stmt = conn.prepare(q.as_str()).expect("Streak was not created!");
-    let rows = stmt
-        .query_map([], |row| Ok(row.get::<usize, i32>(0)))
-        .expect("msg");
-    let id_list: Vec<i32> = rows.filter_map(|result| result.ok()).flatten().collect();
+pub fn log_streak(conn: &Connection, name: &str) -> Result<String, Error> {
+    let mut stmt = conn
+        .prepare("SELECT id FROM streaks WHERE name = ?1")
+        .expect("Streak query failed to prepare!");
+    let id_list: Vec<i32> = stmt
+        .query_map(rusqlite::params![name], |row| row.get::<usize, i32>(0))
+        .expect("Failed to query streaks!")
+        .filter_map(|r| r.ok())
+        .collect();
 
     if !id_list.is_empty() {
         let current_timestamp = chrono::offset::Utc::now();
         conn.execute(
             "INSERT INTO streakslog (name, streak_id, timestamp_utc) VALUES (?1, ?2, ?3)",
-            &[
-                &name,
-                &id_list[0].to_string(),
-                &current_timestamp.to_rfc3339(),
-            ],
+            rusqlite::params![name, id_list[0], current_timestamp.to_rfc3339()],
         )
         .expect("Failed to log streak!");
         Ok(current_timestamp.to_rfc3339())
     } else {
         Err(Error::new(
             ErrorKind::InvalidInput,
-            "No streak with name {name}!",
+            format!("No streak with name {}!", name),
         ))
     }
 }
 
 pub fn remind_streaks(conn: &Connection) -> Vec<Streak> {
-    let current_timestamp = chrono::offset::Utc::now();
-    let query = format!(
-        "SELECT streak_id FROM streakslog WHERE substr(timestamp_utc, 1, 10) = substr('{}', 1, 10)",
-        current_timestamp.to_string()
-    );
-    let mut stmt = conn.prepare(query.as_str()).expect("Failed to run query!");
-    let logged_streaks = stmt
-        .query_map([], |row| Ok(row.get::<_, i32>(0)?))
+    let today = chrono::offset::Utc::now().format("%Y-%m-%d").to_string();
+    let mut stmt = conn
+        .prepare("SELECT streak_id FROM streakslog WHERE substr(timestamp_utc, 1, 10) = ?1")
+        .expect("Failed to run query!");
+    let logged_streaks: Vec<i32> = stmt
+        .query_map(rusqlite::params![today], |row| row.get::<_, i32>(0))
         .expect("Failed to extract entries!")
         .collect::<Result<Vec<_>>>()
         .expect("Failed to get logged streaks!");
     let all_streaks = list_streak(conn).expect("Failed to get all streaks!");
 
-    let mut streaks_to_remind = Vec::new();
-    for streak in all_streaks {
-        if !logged_streaks.contains(&streak.id) {
-            streaks_to_remind.push(streak);
-        }
-    }
-    streaks_to_remind
+    all_streaks
+        .into_iter()
+        .filter(|streak| !logged_streaks.contains(&streak.id))
+        .collect()
 }
 
 // Get how many days in a row a streak has been logged
-pub fn get_streak_count(conn: &Connection, streak_name: String) -> i32 {
-    let query = format!(
-        "SELECT timestamp_utc FROM streakslog WHERE name = '{}' ORDER BY timestamp_utc DESC",
-        streak_name,
-    );
-    let mut stmt = conn.prepare(query.as_str()).expect("Failed to run query!");
+pub fn get_streak_count(conn: &Connection, streak_name: &str) -> i32 {
+    let mut stmt = conn
+        .prepare(
+            "SELECT timestamp_utc FROM streakslog WHERE name = ?1 ORDER BY timestamp_utc DESC",
+        )
+        .expect("Failed to run query!");
     let streak_timestamps: Vec<chrono::DateTime<FixedOffset>> = stmt
-        .query_map([], |row| {
+        .query_map(rusqlite::params![streak_name], |row| {
             Ok(chrono::DateTime::parse_from_rfc3339(
                 row.get::<_, String>(0)?.as_str(),
             ))
@@ -198,14 +179,14 @@ pub fn get_streak_count(conn: &Connection, streak_name: String) -> i32 {
         .filter_map(Result::ok)
         .collect();
 
-    // Get the ffrequency corresponding to the streak name from the streaks table
-    let query = format!(
-        "SELECT frequency FROM streaks WHERE name = '{}'",
-        streak_name
-    );
-    let mut stmt = conn.prepare(query.as_str()).expect("Failed to run query!");
+    // Get the frequency corresponding to the streak name from the streaks table
+    let mut stmt = conn
+        .prepare("SELECT frequency FROM streaks WHERE name = ?1")
+        .expect("Failed to run query!");
     let frequency: Vec<String> = stmt
-        .query_map([], |row| Ok(row.get::<_, String>(0)?))
+        .query_map(rusqlite::params![streak_name], |row| {
+            Ok(row.get::<_, String>(0)?)
+        })
         .expect("Failed to extract entries!")
         .collect::<Result<Vec<_>>>()
         .expect("Failed to get streak frequency!");
@@ -224,7 +205,7 @@ pub fn calculate_streak_count(
     current_timestamp: DateTime<FixedOffset>,
     streak_frequency: StreakFrequency,
 ) -> i32 {
-    if timestamps.len() == 0 {
+    if timestamps.is_empty() {
         return 0;
     }
 
@@ -263,23 +244,14 @@ pub fn is_skipping_weekend(
     t2: chrono::DateTime<FixedOffset>,
 ) -> bool {
     let duration = t2.signed_duration_since(t1);
-    println!("duration: {:?}", duration.num_days());
-    if duration.num_days() == 3 {
-        if t1.weekday() == chrono::Weekday::Fri && t2.weekday() == chrono::Weekday::Mon {
-            return true;
+    match duration.num_days() {
+        3 => t1.weekday() == chrono::Weekday::Fri && t2.weekday() == chrono::Weekday::Mon,
+        2 => {
+            (t1.weekday() == chrono::Weekday::Fri && t2.weekday() == chrono::Weekday::Sun)
+                || (t1.weekday() == chrono::Weekday::Sat && t2.weekday() == chrono::Weekday::Mon)
         }
+        _ => false,
     }
-    if duration.num_days() == 2 {
-        if t1.weekday() == chrono::Weekday::Fri && t2.weekday() == chrono::Weekday::Sun {
-            return true;
-        }
-    }
-    if duration.num_days() == 2 {
-        if t1.weekday() == chrono::Weekday::Sat && t2.weekday() == chrono::Weekday::Mon {
-            return true;
-        }
-    }
-    false
 }
 
 #[cfg(test)]
