@@ -72,7 +72,7 @@ fn main() {
                         Cell::new(format!("Streak logged for {}!", name).as_str())
                             .style_spec("bFg"),
                         Cell::new(
-                            format!("{} 🔥", db::get_streak_count(&conn, name.clone())).as_str(),
+                            format!("{} 🔥", db::get_streak_count(&conn, &name)).as_str(),
                         )
                         .style_spec("Fyc"),
                     ]));
@@ -91,7 +91,7 @@ fn main() {
             let streaks = db::list_streak(&conn);
             match streaks {
                 Ok(s) => {
-                    if s.len() == 0 {
+                    if s.is_empty() {
                         println!("{}", "No streaks found!".red());
                         exit(0);
                     }
@@ -101,7 +101,7 @@ fn main() {
                         table.add_row(Row::new(vec![
                             Cell::new(format!("{}", streak.name).as_str()).style_spec("bFg"),
                             Cell::new(
-                                format!("{} 🔥", db::get_streak_count(&conn, streak.name.clone()))
+                                format!("{} 🔥", db::get_streak_count(&conn, &streak.name))
                                     .as_str(),
                             )
                             .style_spec("Fyc"),
@@ -120,7 +120,7 @@ fn main() {
             db::init_streaks_db(&conn);
 
             let remind_streaks = db::remind_streaks(&conn);
-            if remind_streaks.len() == 0 {
+            if remind_streaks.is_empty() {
                 println!("{}", "Good job! All streaks completed for the day!".green());
                 exit(0);
             }
@@ -131,7 +131,7 @@ fn main() {
                 table.add_row(Row::new(vec![
                     Cell::new(format!("{}", streak.name).as_str()).style_spec("bFg"),
                     Cell::new(
-                        format!("{} 🔥", db::get_streak_count(&conn, streak.name.clone())).as_str(),
+                        format!("{} 🔥", db::get_streak_count(&conn, &streak.name)).as_str(),
                     )
                     .style_spec("Fyc"),
                 ]));
@@ -157,8 +157,9 @@ fn main() {
                     Ok(_) => {
                         println!("{}", "Streak data reset successfully.".green());
                     }
-                    Err(_) => {
-                        println!("{}", "Streak data reset successfully.".green());
+                    Err(e) => {
+                        println!("{}", format!("Failed to reset streak data: {}", e).red());
+                        exit(1);
                     }
                 };
             } else {
